@@ -10,11 +10,28 @@ using binary FSK (frequency-shift keying): each bit is played as one of two tone
 
 The default speed is 50 baud (50 bits per second). Settings are at the top of `modem.py`.
 
+It is built as a small protocol stack, one file per layer:
+
+| layer | file | job |
+|-------|------|-----|
+| application | `chat.py`, `transfer.py` | two-way chat; send/listen one message |
+| transport | `reliable.py` | addresses, sequence numbers, ACKs, retransmission, fragmentation |
+| link | `framing.py` | preamble + sync word, length, CRC-16; finds frames in a recording |
+| physical | `modem.py`, `audio.py` | bits <-> tones (FSK); speaker and microphone |
+| (testing) | `channel.py` | simulated room echo and lossy medium, no sound needed |
+| (tools) | `loopback.py`, `visualize.py` | one-laptop test; plot a recording |
+
+![Spectrogram of "hello world"](docs/spectrogram_clean.png)
+
 ## Setup
+
+Python 3.10+ on Windows, macOS or Linux, with a speaker and a microphone.
 
 ```
 pip install -r requirements.txt
 ```
+
+`matplotlib` is only needed for `visualize.py`.
 
 ## Usage
 
@@ -100,10 +117,10 @@ keep typing while a message is on its way; lines are queued and sent in order.
 Commands: `/stats` (protocol counters), `/verbose` (show every DATA/ACK),
 `/quit`. `--log chat.txt` saves a transcript when you quit.
 
-Example (one laptop, two terminals):
+Example, Alice's terminal (one laptop, two terminals):
 
 ```
-alice> hi bob, this is alice
+hi bob, this is alice                       <- typed by Alice
   ... sending
   [delivered in 9.9s] you: hi bob, this is alice
 [20:20:21] bob: hey alice, got you loud and clear
@@ -198,8 +215,23 @@ off), message "hello over the air" (224-bit frame):
 `channel.py` simulates a room (echo, a speaker/mic that's weaker at high
 frequencies, low volume, noise) so this can be tested without playing sound.
 
+## Seeing a transmission
+
+`visualize.py` plots a WAV file: the waveform, a spectrogram (the two tones
+appear as bright lines at 1200 and 2200 Hz), and the per-bit tone power the
+receiver measured, with the frame fields marked. Record what the mic heard
+with `loopback.py --save heard.wav`, then:
+
+```
+python visualize.py heard.wav                  # show it
+python visualize.py heard.wav --out heard.png  # save it
+```
+
 ## Tests
 
 ```
 python -m unittest discover tests
 ```
+
+The tests use generated audio, a simulated room (`channel.py`) and a
+simulated lossy medium, so they need no speaker or microphone.
