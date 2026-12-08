@@ -59,6 +59,42 @@ def modulate(bits, sample_rate=SAMPLE_RATE, baud=BAUD, f0=F0, f1=F1,
     return (amplitude * np.sin(phase)).astype(np.float32)
 
 
+def goertzel_power(block, freq, sample_rate=SAMPLE_RATE):
+    """Signal power at one frequency in a block of samples.
+
+    The Goertzel algorithm is a single-bin DFT: much cheaper than a full FFT
+    when we only care about two tones.
+    """
+    n = len(block)
+    k = round(n * freq / sample_rate)          # nearest DFT bin
+    coeff = 2 * np.cos(2 * np.pi * k / n)
+    s_prev = s_prev2 = 0.0
+    for x in block:
+        s = x + coeff * s_prev - s_prev2
+        s_prev2, s_prev = s_prev, s
+    return s_prev2 ** 2 + s_prev ** 2 - coeff * s_prev * s_prev2
+
+
+def demodulate(samples, start=0, num_bits=None, sample_rate=SAMPLE_RATE,
+               baud=BAUD, f0=F0, f1=F1):
+    """Audio -> bits. Assumes bit 0 begins at sample index `start`.
+
+    For each bit-long window, compare the power at F1 and F0; the louder
+    tone wins. If num_bits is None, decode every full window available.
+    """
+    spb = samples_per_bit(sample_rate, baud)
+    available = (len(samples) - start) // spb
+    if num_bits is None or num_bits > available:
+        num_bits = max(available, 0)
+    bits = []
+    for i in range(num_bits):
+        block = samples[start + i * spb:start + (i + 1) * spb]
+        p1 = goertzel_power(block, f1, sample_rate)
+        p0 = goertzel_power(block, f0, sample_rate)
+        bits.append(1 if p1 > p0 else 0)
+    return bits
+
+
 def write_wav(path, samples, sample_rate=SAMPLE_RATE):
     """Save float samples as a 16-bit mono WAV file."""
     pcm = np.clip(samples, -1.0, 1.0)
