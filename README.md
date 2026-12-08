@@ -202,15 +202,23 @@ defences:
   (`--guard 0.25`) and measures the tone only after the echo has faded.
 
 Measured on one laptop (built-in speaker to built-in mic, audio enhancements
-off), message "hello over the air" (224-bit frame):
+off), message "hello over the air" (224-bit frame), in two sessions on the
+same evening:
 
-| speed    | guard | bit errors per frame | frame decoded |
-|----------|-------|----------------------|---------------|
-| 100 baud | 0     | 4 – 22               | no            |
-| 100 baud | 0.25  | 7 – 31               | no            |
-| 50 baud  | 0     | 0 – 1                | 1 of 2        |
-| 50 baud  | 0.25  | 0                    | yes, every run |
-| 25 baud  | 0     | 0                    | yes            |
+| session | speed    | guard       | bit errors per frame | frames decoded |
+|---------|----------|-------------|----------------------|----------------|
+| 1       | 100 baud | none / 0.25 | 4 – 31               | 0 of 4         |
+| 1       | 50 baud  | none        | 0 – 1                | 5 of 6         |
+| 1       | 50 baud  | 0.25        | 0                    | 4 of 4         |
+| 1       | 25 baud  | none        | 0                    | 1 of 1         |
+| 2       | 100 baud | 0.25        | 0                    | 5 of 5         |
+| 2       | 50 baud  | 0.25        | 0                    | 5 of 5         |
+
+The channel was noticeably better in the second session and 100 baud worked
+too; the exact cause wasn't identified (possibly the enhancements setting
+fully taking effect, or the room and volume). Because an acoustic channel
+varies like this, the default stays at 50 baud with the echo guard, which
+decoded every frame in both sessions. Try `--baud 100` if your setup is clean.
 
 `channel.py` simulates a room (echo, a speaker/mic that's weaker at high
 frequencies, low volume, noise) so this can be tested without playing sound.
