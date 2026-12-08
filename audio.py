@@ -122,6 +122,8 @@ class AudioLink:
         return framing.frame_airtime(payload_len, self.baud)
 
     def close(self):
+        with self._send_lock:
+            pass            # wait for a frame that is still playing
         self._stopped.set()
         if self._thread:
             self._thread.join(timeout=2)

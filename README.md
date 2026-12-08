@@ -85,6 +85,41 @@ preamble + sync waveform, so it doesn't need to know where the message starts.
 The correlation works whatever the phase of the received signal, and a WAV
 file can hold several frames.
 
+## Chat
+
+Two people (or two terminals on one laptop) chat over sound:
+
+```
+python chat.py --addr 1 --peer 2 --name alice --peer-name bob     # person A
+python chat.py --addr 2 --peer 1 --name bob --peer-name alice     # person B
+```
+
+Type a line and press Enter. Each message is sent reliably (see below) and
+marked `[delivered in N s]` once the other side has acknowledged it. You can
+keep typing while a message is on its way; lines are queued and sent in order.
+Commands: `/stats` (protocol counters), `/verbose` (show every DATA/ACK),
+`/quit`. `--log chat.txt` saves a transcript when you quit.
+
+Example (one laptop, two terminals):
+
+```
+alice> hi bob, this is alice
+  ... sending
+  [delivered in 9.9s] you: hi bob, this is alice
+[20:20:21] bob: hey alice, got you loud and clear
+```
+
+Transcript saved with `--log`:
+
+```
+20:20:00  alice    delivered hi bob, this is alice
+20:20:21  bob      received  hey alice, got you loud and clear
+```
+
+The link is half duplex (one shared "air"): if both people send at the same
+moment the frames collide, neither is acknowledged, and both senders retry
+after a slightly random timeout until one gets through.
+
 ## Reliable transfer (ACKs and retransmission)
 
 `transfer.py` adds a transport layer on top of the frames (`reliable.py`):
