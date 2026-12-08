@@ -88,6 +88,12 @@ def frame_to_audio(payload, baud=modem.BAUD, lead=LEAD_SECONDS):
                            pad])
 
 
+def frame_airtime(payload_len, baud=modem.BAUD, lead=LEAD_SECONDS):
+    """Seconds of audio frame_to_audio() produces for a payload length."""
+    bits = len(HEADER_BITS) + 16 + payload_len * 8 + 16
+    return bits / baud + 2 * lead
+
+
 def sync_template(sample_rate=modem.SAMPLE_RATE, baud=modem.BAUD):
     """The audio the preamble + sync word should sound like."""
     return modem.modulate(HEADER_BITS, sample_rate=sample_rate, baud=baud)

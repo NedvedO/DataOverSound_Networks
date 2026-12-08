@@ -85,6 +85,59 @@ preamble + sync waveform, so it doesn't need to know where the message starts.
 The correlation works whatever the phase of the received signal, and a WAV
 file can hold several frames.
 
+## Reliable transfer (ACKs and retransmission)
+
+`transfer.py` adds a transport layer on top of the frames (`reliable.py`):
+stop-and-wait ARQ. Every DATA packet carries a sequence number; the receiver
+answers with an ACK (also sent as sound). If the sender hears no ACK in time
+it sends the packet again. If an ACK is lost, the receiver sees the same
+sequence number twice, ACKs it again, and does not deliver the message twice.
+Messages longer than 32 bytes are split into packets and reassembled.
+
+```
+python transfer.py listen --addr 2                    # terminal 1 (receiver)
+python transfer.py send --addr 1 --to 2 "hello"        # terminal 2 (sender)
+```
+
+Both can run on the same laptop or on two machines. To see recovery from
+loss, add `--drop-first 1` (lose exactly the first frame this node receives)
+or `--loss 0.3` (lose 30% at random) to either side.
+
+Packet layout (inside one frame's payload):
+
+| field | size | purpose |
+|-------|------|---------|
+| type  | 1 B  | 1 = DATA, 2 = ACK |
+| src   | 1 B  | sender's address; a node ignores its own echo |
+| dst   | 1 B  | receiver's address |
+| seq   | 1 B  | sequence number (starts at a random value) |
+| flags | 1 B  | bit 0 = last packet of the message |
+| data  | 0–32 B | DATA only |
+
+Example run on one laptop with `--drop-first 1` on the sender (the first DATA
+was also lost in the air, for real):
+
+```
+[   0.0s] -> DATA seq 177 (1/1, 13 B) send
+[  10.2s]    timeout waiting for ACK 177
+[  10.2s] -> DATA seq 177 (1/1, 13 B) RETRANSMIT #1
+[  18.8s]    (pretending ACK seq 177 was lost)
+[  20.5s]    timeout waiting for ACK 177
+[  20.5s] -> DATA seq 177 (1/1, 13 B) RETRANSMIT #2
+[  28.8s] <- ACK seq 177
+[  28.9s] DELIVERED: all 1 packet(s) acknowledged in 28.8s
+```
+
+and on the receiver:
+
+```
+[  18.6s] <- DATA seq 177 from 1 (13 B)
+*** message from node 1: lost ack demo
+[  18.6s] -> ACK seq 177 to 1
+[  28.6s] <- DATA seq 177 from 1 (duplicate, ACKing again)
+[  28.6s] -> ACK seq 177 to 1
+```
+
 ## Room echo and speed
 
 A room keeps echoing each tone for a few milliseconds after it stops. If a

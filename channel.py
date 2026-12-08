@@ -13,6 +13,9 @@ any sound:
 * noise    - background hiss.
 """
 
+import random
+import threading
+
 import numpy as np
 
 import modem
@@ -59,3 +62,55 @@ def simulate(audio, decay_ms=40.0, echo_level=0.3, tilt_hz=1000.0,
     x = x / (np.abs(x).max() or 1) * gain
     x = x + rng.normal(0, noise, len(x))
     return x.astype(np.float32)
+
+
+class SimulatedAir:
+    """A shared medium at the frame level, for testing the reliable protocol
+    quickly without playing sound.
+
+    Every frame a link sends reaches every link (including the sender, the
+    way a microphone hears its own speaker) after `delay` seconds, unless it
+    is lost. `loss` is the chance a frame is lost; `drop` is an optional
+    function (payload -> bool) for deterministic losses in tests.
+    """
+
+    def __init__(self, loss=0.0, delay=0.01, seed=0, drop=None):
+        self.loss = loss
+        self.delay = delay
+        self.rng = random.Random(seed)
+        self.drop = drop
+        self.links = []
+        self.lock = threading.Lock()
+        self.sent = []          # every payload ever transmitted
+
+    def link(self):
+        return SimulatedLink(self)
+
+    def transmit(self, sender, payload):
+        with self.lock:
+            self.sent.append(payload)
+            lost = (self.drop and self.drop(payload)) or \
+                self.rng.random() < self.loss
+            targets = [] if lost else [l for l in self.links if l.on_frame]
+        for link in targets:
+            t = threading.Timer(self.delay, link.on_frame, args=(payload,))
+            t.daemon = True
+            t.start()
+
+
+class SimulatedLink:
+    """Same interface as audio.AudioLink: start(on_frame), send(payload)."""
+
+    def __init__(self, air):
+        self.air = air
+        self.on_frame = None
+        air.links.append(self)
+
+    def start(self, on_frame):
+        self.on_frame = on_frame
+
+    def send(self, payload):
+        self.air.transmit(self, payload)
+
+    def close(self):
+        self.on_frame = None

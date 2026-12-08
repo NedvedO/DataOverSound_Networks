@@ -5,6 +5,8 @@ sound travelling through the air.
 """
 
 import queue
+import threading
+import traceback
 
 import numpy as np
 import sounddevice as sd
@@ -72,6 +74,57 @@ def loopback(payload, input_device=None, output_device=None,
         play(audio, device=output_device)
         sd.sleep(300)    # let the tail of the sound reach the mic
     return np.concatenate(chunks) if chunks else np.zeros(0, np.float32)
+
+
+class AudioLink:
+    """The acoustic link used by the reliable protocol (reliable.Node).
+
+    send(payload) plays one frame through the speaker. start(on_frame) runs
+    the microphone decoder in a background thread and calls on_frame(payload)
+    for every frame that passes its CRC. It is half duplex: one speaker, so
+    sends are serialised, and the mic also hears this node's own frames (the
+    protocol ignores them by address).
+    """
+
+    def __init__(self, baud=modem.BAUD, guard=modem.GUARD, input_device=None,
+                 output_device=None):
+        self.baud = baud
+        self.guard = guard
+        self.input_device = input_device
+        self.output_device = output_device
+        self._send_lock = threading.Lock()
+        self._stopped = threading.Event()
+        self._thread = None
+
+    def start(self, on_frame):
+        def handle(payload, err):
+            if err is not None:
+                return          # corrupted frame: dropped, like a bad CRC
+            try:
+                on_frame(payload)
+            except Exception:
+                traceback.print_exc()
+
+        self._thread = threading.Thread(
+            target=listen, daemon=True,
+            kwargs=dict(on_frame=handle, device=self.input_device,
+                        stop=self._stopped.is_set, baud=self.baud,
+                        guard=self.guard))
+        self._thread.start()
+
+    def send(self, payload):
+        audio = framing.frame_to_audio(payload, baud=self.baud)
+        with self._send_lock:
+            play(audio, device=self.output_device)
+
+    def airtime(self, payload_len):
+        """Seconds it takes to play a frame with this many payload bytes."""
+        return framing.frame_airtime(payload_len, self.baud)
+
+    def close(self):
+        self._stopped.set()
+        if self._thread:
+            self._thread.join(timeout=2)
 
 
 def parse_device(value, kind):
