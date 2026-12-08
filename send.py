@@ -16,6 +16,7 @@ def main():
     p.add_argument("--wav", help="write a WAV file instead of playing")
     p.add_argument("--device", help="output device index or name "
                    "(see: python -m sounddevice)")
+    modem.add_cli_args(p, guard=False)
     args = p.parse_args()
 
     payload = modem.text_to_bytes(args.message)
@@ -23,7 +24,7 @@ def main():
         raise SystemExit(f"message too long ({len(payload)} bytes, "
                          f"max {framing.MAX_PAYLOAD})")
 
-    samples = framing.frame_to_audio(payload)
+    samples = framing.frame_to_audio(payload, baud=args.baud)
     seconds = len(samples) / modem.SAMPLE_RATE
     if args.wav:
         modem.write_wav(args.wav, samples)
@@ -31,8 +32,8 @@ def main():
     else:
         import audio   # only needed for the speaker; --wav works without it
         print(f"playing {len(payload)} bytes ({seconds:.2f} s at "
-              f"{modem.BAUD} baud)...")
-        audio.play(samples, device=audio.parse_device(args.device))
+              f"{args.baud} baud)...")
+        audio.play(samples, device=audio.parse_device(args.device, "output"))
         print("done")
 
 

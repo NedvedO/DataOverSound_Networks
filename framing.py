@@ -81,10 +81,11 @@ def build_frame(payload):
 LEAD_SECONDS = 0.3   # silence around each frame when it is played
 
 
-def frame_to_audio(payload, lead=LEAD_SECONDS):
+def frame_to_audio(payload, baud=modem.BAUD, lead=LEAD_SECONDS):
     """Payload bytes -> audio for one frame, with silence before and after."""
     pad = np.zeros(int(lead * modem.SAMPLE_RATE), dtype=np.float32)
-    return np.concatenate([pad, modem.modulate(build_frame(payload)), pad])
+    return np.concatenate([pad, modem.modulate(build_frame(payload), baud=baud),
+                           pad])
 
 
 def sync_template(sample_rate=modem.SAMPLE_RATE, baud=modem.BAUD):
@@ -178,14 +179,15 @@ def find_sync(samples, search_from=0, threshold=SYNC_THRESHOLD,
 
 
 def decode_after_sync(samples, start, sample_rate=modem.SAMPLE_RATE,
-                      baud=modem.BAUD):
+                      baud=modem.BAUD, guard=modem.GUARD):
     """Decode length, payload and CRC that begin at sample `start`.
 
     Returns (payload, end_sample). Raises IncompleteFrame if the samples run
     out before the frame does, FrameError if the frame is bad.
     """
     spb = modem.samples_per_bit(sample_rate, baud)
-    length_bits = modem.demodulate(samples, start, 16, sample_rate, baud)
+    length_bits = modem.demodulate(samples, start, 16, sample_rate, baud,
+                                   guard=guard)
     if len(length_bits) < 16:
         raise IncompleteFrame("recording ends inside the length field")
     length = bits_to_int(length_bits)
@@ -194,7 +196,8 @@ def decode_after_sync(samples, start, sample_rate=modem.SAMPLE_RATE,
     body_bits = (length + 2) * 8
     body_start = start + 16 * spb
     end = body_start + body_bits * spb
-    bits = modem.demodulate(samples, body_start, body_bits, sample_rate, baud)
+    bits = modem.demodulate(samples, body_start, body_bits, sample_rate, baud,
+                            guard=guard)
     if len(bits) < body_bits:
         raise IncompleteFrame("recording ends inside the frame", end=end)
     body = modem.bits_to_bytes(bits)
@@ -216,19 +219,22 @@ class StreamDecoder:
     """
 
     def __init__(self, sample_rate=modem.SAMPLE_RATE, baud=modem.BAUD,
-                 threshold=SYNC_THRESHOLD):
+                 threshold=SYNC_THRESHOLD, guard=modem.GUARD):
         self.sample_rate = sample_rate
         self.baud = baud
+        self.guard = guard
         self.threshold = threshold
         self.template = sync_template(sample_rate, baud)
         self.buf = np.zeros(0, dtype=np.float32)
-        # While a frame is arriving: how many samples of buf it needs.
+        # Don't search again until buf holds this many samples: a new search
+        # can't find anything until enough new audio has arrived.
         self.need = 0
+        self.spb = modem.samples_per_bit(sample_rate, baud)
 
     def feed(self, chunk):
         self.buf = np.concatenate([self.buf, np.asarray(chunk, np.float32)])
         if len(self.buf) < self.need:
-            return []       # frame still arriving; don't re-decode yet
+            return []       # nothing new to find yet
         self.need = 0
         results = []
         m = len(self.template)
@@ -236,16 +242,21 @@ class StreamDecoder:
             corr = correlate_sync(self.buf, self.template)
             status, best = _locate_sync(corr, m, self.threshold)
             if status == "none":
-                # Keep just enough to catch a header that straddles chunks.
+                # Keep just enough to catch a header that straddles chunks,
+                # and look again once at least one more bit has arrived.
                 self.buf = self.buf[-(m - 1):] if m > 1 else self.buf[:0]
+                self.need = len(self.buf) + self.spb
                 return results
             if status == "pending":
+                # A match has started; its peak region needs 2m-1 samples.
                 self.buf = self.buf[best:]
+                self.need = 2 * m - 1
                 return results
             start = best + m
             try:
                 payload, end = decode_after_sync(self.buf, start,
-                                                 self.sample_rate, self.baud)
+                                                 self.sample_rate, self.baud,
+                                                 self.guard)
             except IncompleteFrame as err:
                 self.buf = self.buf[best:]      # wait for the rest
                 if err.end is not None:
@@ -272,7 +283,7 @@ class StreamDecoder:
                 best = best + int(corr[best:].argmax())
             try:
                 decode_after_sync(self.buf, best + m, self.sample_rate,
-                                  self.baud)
+                                  self.baud, self.guard)
             except FrameError as err:
                 results.append((None, err))
         self.buf = self.buf[:0]
@@ -280,11 +291,12 @@ class StreamDecoder:
         return results
 
 
-def receive_frames(samples, sample_rate=modem.SAMPLE_RATE, baud=modem.BAUD):
+def receive_frames(samples, sample_rate=modem.SAMPLE_RATE, baud=modem.BAUD,
+                   guard=modem.GUARD):
     """Find and decode every frame in a complete recording.
 
     Returns a list of (payload, None) for good frames and (None, FrameError)
     for frames whose sync was found but whose contents were bad or cut off.
     """
-    decoder = StreamDecoder(sample_rate, baud)
+    decoder = StreamDecoder(sample_rate, baud, guard=guard)
     return decoder.feed(samples) + decoder.flush()

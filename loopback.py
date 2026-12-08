@@ -22,22 +22,25 @@ def main():
     p.add_argument("--input", help="input device index or name")
     p.add_argument("--output", help="output device index or name")
     p.add_argument("--save", help="save the mic recording to this WAV file")
+    modem.add_cli_args(p)
     args = p.parse_args()
 
     payload = modem.text_to_bytes(args.message)
-    print(f"sending {len(payload)} bytes through the speaker...")
-    rec = audio.loopback(payload, audio.parse_device(args.input),
-                         audio.parse_device(args.output))
+    print(f"sending {len(payload)} bytes through the speaker at "
+          f"{args.baud} baud...")
+    rec = audio.loopback(payload, audio.parse_device(args.input, "input"),
+                         audio.parse_device(args.output, "output"),
+                         baud=args.baud)
     if args.save:
         modem.write_wav(args.save, rec)
         print(f"recording saved to {args.save}")
 
-    corr = framing.correlate_sync(rec, framing.sync_template())
+    corr = framing.correlate_sync(rec, framing.sync_template(baud=args.baud))
     print(f"peak mic level {np.abs(rec).max():.3f}, "
           f"best sync match {corr.max() if len(corr) else 0:.2f} "
           f"(threshold {framing.SYNC_THRESHOLD})")
 
-    frames = framing.receive_frames(rec)
+    frames = framing.receive_frames(rec, baud=args.baud, guard=args.guard)
     ok = [p for p, err in frames if err is None]
     for p_, err in frames:
         if err:

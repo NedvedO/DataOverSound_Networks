@@ -35,13 +35,15 @@ def main():
                    "(see: python -m sounddevice)")
     p.add_argument("--level", action="store_true",
                    help="show a live mic level meter")
+    modem.add_cli_args(p)
     args = p.parse_args()
 
     if args.wav:
         samples, rate = modem.read_wav(args.wav)
         if rate != modem.SAMPLE_RATE:
             raise SystemExit(f"expected {modem.SAMPLE_RATE} Hz, got {rate}")
-        frames = framing.receive_frames(samples)
+        frames = framing.receive_frames(samples, baud=args.baud,
+                                        guard=args.guard)
         for payload, err in frames:
             report(payload, err)
         if not frames:
@@ -55,10 +57,11 @@ def main():
             print()     # move off the level meter line
         report(payload, err)
 
-    print("listening... (Ctrl+C to stop)")
+    print(f"listening at {args.baud} baud... (Ctrl+C to stop)")
     try:
-        audio.listen(on_frame, device=audio.parse_device(args.device),
-                     on_level=level_meter if args.level else None)
+        audio.listen(on_frame, device=audio.parse_device(args.device, "input"),
+                     on_level=level_meter if args.level else None,
+                     baud=args.baud, guard=args.guard)
     except KeyboardInterrupt:
         print("\nstopped")
 

@@ -21,7 +21,8 @@ def play(samples, device=None):
     sd.wait()
 
 
-def listen(on_frame, device=None, on_level=None, stop=None):
+def listen(on_frame, device=None, on_level=None, stop=None,
+           baud=modem.BAUD, guard=modem.GUARD):
     """Listen on the microphone forever, decoding frames as they arrive.
 
     on_frame(payload, err) is called for each frame found. on_level(rms),
@@ -34,7 +35,7 @@ def listen(on_frame, device=None, on_level=None, stop=None):
     def callback(indata, frames, time, status):
         blocks.put(indata[:, 0].copy())
 
-    decoder = framing.StreamDecoder()
+    decoder = framing.StreamDecoder(baud=baud, guard=guard)
     block = int(BLOCK_SECONDS * modem.SAMPLE_RATE)
     with sd.InputStream(samplerate=modem.SAMPLE_RATE, channels=1,
                         dtype="float32", blocksize=block, device=device,
@@ -50,13 +51,14 @@ def listen(on_frame, device=None, on_level=None, stop=None):
                 on_frame(payload, err)
 
 
-def loopback(payload, input_device=None, output_device=None):
+def loopback(payload, input_device=None, output_device=None,
+             baud=modem.BAUD):
     """Play a frame and record the mic at the same time.
 
     Used to test one laptop's speaker -> air -> microphone path.
     Returns the recording.
     """
-    audio = framing.frame_to_audio(payload)
+    audio = framing.frame_to_audio(payload, baud=baud)
     chunks = []
 
     def callback(indata, frames, time, status):
@@ -72,8 +74,20 @@ def loopback(payload, input_device=None, output_device=None):
     return np.concatenate(chunks) if chunks else np.zeros(0, np.float32)
 
 
-def parse_device(value):
-    """CLI helper: device given as an index ("6") or a name ("Realtek")."""
+def parse_device(value, kind):
+    """CLI helper: pick a device by index ("12") or part of its name.
+
+    kind is "input" or "output". Windows lists each device once per audio
+    API (MME, DirectSound, WASAPI, ...), so a name usually matches several
+    entries; take the first one that has channels in the right direction.
+    """
     if value is None:
         return None
-    return int(value) if value.isdigit() else value
+    if value.isdigit():
+        return int(value)
+    key = f"max_{kind}_channels"
+    for i, dev in enumerate(sd.query_devices()):
+        if value.lower() in dev["name"].lower() and dev[key] > 0:
+            return i
+    raise SystemExit(f"no {kind} device matching '{value}' "
+                     "(list them with: python -m sounddevice)")
