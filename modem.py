@@ -86,13 +86,21 @@ def demodulate(samples, start=0, num_bits=None, sample_rate=SAMPLE_RATE,
     available = (len(samples) - start) // spb
     if num_bits is None or num_bits > available:
         num_bits = max(available, 0)
-    bits = []
-    for i in range(num_bits):
-        block = samples[start + i * spb:start + (i + 1) * spb]
-        p1 = goertzel_power(block, f1, sample_rate)
-        p0 = goertzel_power(block, f0, sample_rate)
-        bits.append(1 if p1 > p0 else 0)
-    return bits
+    if num_bits == 0:
+        return []
+    blocks = np.asarray(samples[start:start + num_bits * spb],
+                        dtype=np.float64).reshape(num_bits, spb)
+    # Same result as goertzel_power() on each block, but computed for every
+    # bit at once: the power at one DFT bin is |sum(x[n] * e^(-j2πkn/N))|².
+    p1 = np.abs(blocks @ _bin_vector(f1, spb, sample_rate)) ** 2
+    p0 = np.abs(blocks @ _bin_vector(f0, spb, sample_rate)) ** 2
+    return (p1 > p0).astype(int).tolist()
+
+
+def _bin_vector(freq, n, sample_rate):
+    """Complex exponential for the DFT bin nearest `freq` in an n-sample block."""
+    k = round(n * freq / sample_rate)
+    return np.exp(-2j * np.pi * k * np.arange(n) / n)
 
 
 def write_wav(path, samples, sample_rate=SAMPLE_RATE):

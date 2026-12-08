@@ -48,6 +48,15 @@ class TestDemodulate(unittest.TestCase):
         self.assertGreater(modem.goertzel_power(block, modem.F1),
                            10 * modem.goertzel_power(block, modem.F0))
 
+    def test_vectorized_matches_goertzel(self):
+        rng = np.random.default_rng(4)
+        spb = modem.samples_per_bit()
+        audio = rng.normal(0, 1, 30 * spb).astype(np.float32)
+        loop = [1 if modem.goertzel_power(audio[i * spb:(i + 1) * spb], modem.F1)
+                > modem.goertzel_power(audio[i * spb:(i + 1) * spb], modem.F0)
+                else 0 for i in range(30)]
+        self.assertEqual(modem.demodulate(audio), loop)
+
     def test_clean_round_trip(self):
         data = b"hello world"
         bits = modem.bytes_to_bits(data)

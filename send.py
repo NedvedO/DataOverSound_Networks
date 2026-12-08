@@ -1,32 +1,39 @@
-"""Sender CLI: turn a text message into a framed FSK audio file.
+"""Sender CLI: send a text message as framed FSK audio.
 
-    python send.py "hello world" --wav out.wav
+    python send.py "hello world"                # play through the speaker
+    python send.py "hello world" --wav out.wav  # write a WAV file instead
 """
 
 import argparse
 
-import numpy as np
-
 import framing
 import modem
 
-LEAD_SECONDS = 0.3   # silence before and after the frame
-
 
 def main():
-    p = argparse.ArgumentParser(description="Encode text as framed FSK audio.")
+    p = argparse.ArgumentParser(description="Send text as framed FSK audio.")
     p.add_argument("message", help="text to send")
-    p.add_argument("--wav", default="message.wav", help="output WAV file")
+    p.add_argument("--wav", help="write a WAV file instead of playing")
+    p.add_argument("--device", help="output device index or name "
+                   "(see: python -m sounddevice)")
     args = p.parse_args()
 
     payload = modem.text_to_bytes(args.message)
-    bits = framing.build_frame(payload)
-    pad = np.zeros(int(LEAD_SECONDS * modem.SAMPLE_RATE), dtype=np.float32)
-    audio = np.concatenate([pad, modem.modulate(bits), pad])
-    modem.write_wav(args.wav, audio)
-    print(f"{len(payload)} byte payload -> {len(bits)} bit frame -> "
-          f"{len(audio) / modem.SAMPLE_RATE:.2f} s of audio at "
-          f"{modem.BAUD} baud -> {args.wav}")
+    if len(payload) > framing.MAX_PAYLOAD:
+        raise SystemExit(f"message too long ({len(payload)} bytes, "
+                         f"max {framing.MAX_PAYLOAD})")
+
+    samples = framing.frame_to_audio(payload)
+    seconds = len(samples) / modem.SAMPLE_RATE
+    if args.wav:
+        modem.write_wav(args.wav, samples)
+        print(f"{len(payload)} bytes -> {seconds:.2f} s -> {args.wav}")
+    else:
+        import audio   # only needed for the speaker; --wav works without it
+        print(f"playing {len(payload)} bytes ({seconds:.2f} s at "
+              f"{modem.BAUD} baud)...")
+        audio.play(samples, device=audio.parse_device(args.device))
+        print("done")
 
 
 if __name__ == "__main__":

@@ -84,5 +84,43 @@ class TestReceive(unittest.TestCase):
         self.assertEqual(list(framing.receive_frames(noise)), [])
 
 
+class TestStreamDecoder(unittest.TestCase):
+    def setUp(self):
+        rng = np.random.default_rng(3)
+        self.audio = np.concatenate([
+            silence(5000), frame_audio(b"first"), silence(9000),
+            frame_audio(b"second message"), silence(5000)])
+        self.audio += rng.normal(0, 0.03, len(self.audio)).astype(np.float32)
+
+    def feed_in_chunks(self, size):
+        dec = framing.StreamDecoder()
+        out = []
+        for i in range(0, len(self.audio), size):
+            out += dec.feed(self.audio[i:i + size])
+        return out + dec.flush(), dec
+
+    def test_chunk_sizes(self):
+        # Mic callbacks deliver small blocks; frames must survive any split.
+        for size in (256, 1024, 4410, 10000, 33333):
+            out, _ = self.feed_in_chunks(size)
+            self.assertEqual(out, [(b"first", None), (b"second message", None)],
+                             f"chunk size {size}")
+
+    def test_idle_buffer_is_bounded(self):
+        dec = framing.StreamDecoder()
+        for _ in range(50):
+            dec.feed(silence(4410))
+        self.assertLess(len(dec.buf), len(dec.template))
+
+    def test_cut_off_frame_reported_on_flush(self):
+        audio = np.concatenate([silence(2000), frame_audio(b"truncated")])
+        audio = audio[:-2000]
+        dec = framing.StreamDecoder()
+        self.assertEqual(dec.feed(audio), [])
+        out = dec.flush()
+        self.assertEqual(len(out), 1)
+        self.assertIsInstance(out[0][1], framing.IncompleteFrame)
+
+
 if __name__ == "__main__":
     unittest.main()

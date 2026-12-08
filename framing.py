@@ -78,6 +78,15 @@ def build_frame(payload):
     return HEADER_BITS + modem.bytes_to_bits(length + payload + crc)
 
 
+LEAD_SECONDS = 0.3   # silence around each frame when it is played
+
+
+def frame_to_audio(payload, lead=LEAD_SECONDS):
+    """Payload bytes -> audio for one frame, with silence before and after."""
+    pad = np.zeros(int(lead * modem.SAMPLE_RATE), dtype=np.float32)
+    return np.concatenate([pad, modem.modulate(build_frame(payload)), pad])
+
+
 def sync_template(sample_rate=modem.SAMPLE_RATE, baud=modem.BAUD):
     """The audio the preamble + sync word should sound like."""
     return modem.modulate(HEADER_BITS, sample_rate=sample_rate, baud=baud)
@@ -133,21 +142,38 @@ def correlate_sync(samples, template):
     return np.where(balanced, score, 0.0)
 
 
+class IncompleteFrame(FrameError):
+    """The audio ends before the frame does: wait for more samples."""
+
+
+def _locate_sync(corr, m, threshold):
+    """Find the sync peak in a correlation array.
+
+    Returns (status, index): ("none", None) if nothing crosses the threshold,
+    ("pending", first) if a match starts but its peak region isn't fully
+    recorded yet, or ("found", best) with the index of the best alignment.
+    """
+    above = np.flatnonzero(corr >= threshold)
+    if len(above) == 0:
+        return "none", None
+    # Take the best peak within one header length of the first hit, so a
+    # partial match on the preamble doesn't win over the real alignment.
+    first = int(above[0])
+    if first + m > len(corr):
+        return "pending", first
+    return "found", first + int(corr[first:first + m].argmax())
+
+
 def find_sync(samples, search_from=0, threshold=SYNC_THRESHOLD,
               sample_rate=modem.SAMPLE_RATE, baud=modem.BAUD):
     """Sample index where the length field starts, or None if no frame."""
     template = sync_template(sample_rate, baud)
     corr = correlate_sync(samples[search_from:], template)
-    if len(corr) == 0:
+    status, best = _locate_sync(corr, len(template), threshold)
+    if status == "none":
         return None
-    above = np.flatnonzero(corr >= threshold)
-    if len(above) == 0:
-        return None
-    # Take the best peak within one header length of the first hit, so a
-    # partial match on the preamble doesn't win over the real alignment.
-    first = above[0]
-    window = corr[first:first + len(template)]
-    best = first + int(window.argmax())
+    if status == "pending":
+        best = best + int(corr[best:].argmax())
     return search_from + best + len(template)
 
 
@@ -155,21 +181,22 @@ def decode_after_sync(samples, start, sample_rate=modem.SAMPLE_RATE,
                       baud=modem.BAUD):
     """Decode length, payload and CRC that begin at sample `start`.
 
-    Returns (payload, end_sample).
+    Returns (payload, end_sample). Raises IncompleteFrame if the samples run
+    out before the frame does, FrameError if the frame is bad.
     """
     spb = modem.samples_per_bit(sample_rate, baud)
     length_bits = modem.demodulate(samples, start, 16, sample_rate, baud)
     if len(length_bits) < 16:
-        raise FrameError("recording ends inside the length field")
+        raise IncompleteFrame("recording ends inside the length field")
     length = bits_to_int(length_bits)
     if length > MAX_PAYLOAD:
         raise FrameError(f"bad length field: {length}")
     body_bits = (length + 2) * 8
     body_start = start + 16 * spb
+    end = body_start + body_bits * spb
     bits = modem.demodulate(samples, body_start, body_bits, sample_rate, baud)
     if len(bits) < body_bits:
-        raise FrameError("recording ends inside the frame")
-    end = body_start + body_bits * spb
+        raise IncompleteFrame("recording ends inside the frame", end=end)
     body = modem.bits_to_bytes(bits)
     payload, crc = body[:length], int.from_bytes(body[length:], "big")
     expected = crc16_ccitt(length.to_bytes(2, "big") + payload)
@@ -179,23 +206,85 @@ def decode_after_sync(samples, start, sample_rate=modem.SAMPLE_RATE,
     return payload, end
 
 
-def receive_frames(samples, sample_rate=modem.SAMPLE_RATE, baud=modem.BAUD):
-    """Find and decode every frame in a recording.
+class StreamDecoder:
+    """Decode frames from audio that arrives in chunks (e.g. a microphone).
 
-    Yields (payload, None) for good frames and (None, FrameError) for frames
-    whose sync was found but whose contents were corrupted.
+    feed() each chunk as it arrives; it returns the frames completed so far
+    as (payload, None) or (None, FrameError) pairs. Only the samples that
+    could still be part of a frame are kept, so memory stays bounded while
+    the line is idle.
     """
-    pos = 0
-    while True:
-        start = find_sync(samples, pos, sample_rate=sample_rate, baud=baud)
-        if start is None:
-            return
-        try:
-            payload, pos = decode_after_sync(samples, start, sample_rate, baud)
-            yield payload, None
-        except FrameError as err:
-            yield None, err
-            # Skip the bad frame if its length was readable. Otherwise resume
-            # right after its header: starting any earlier would let the
-            # alternating preamble match again, shifted by 2 bits.
-            pos = err.end if err.end is not None else start
+
+    def __init__(self, sample_rate=modem.SAMPLE_RATE, baud=modem.BAUD,
+                 threshold=SYNC_THRESHOLD):
+        self.sample_rate = sample_rate
+        self.baud = baud
+        self.threshold = threshold
+        self.template = sync_template(sample_rate, baud)
+        self.buf = np.zeros(0, dtype=np.float32)
+        # While a frame is arriving: how many samples of buf it needs.
+        self.need = 0
+
+    def feed(self, chunk):
+        self.buf = np.concatenate([self.buf, np.asarray(chunk, np.float32)])
+        if len(self.buf) < self.need:
+            return []       # frame still arriving; don't re-decode yet
+        self.need = 0
+        results = []
+        m = len(self.template)
+        while True:
+            corr = correlate_sync(self.buf, self.template)
+            status, best = _locate_sync(corr, m, self.threshold)
+            if status == "none":
+                # Keep just enough to catch a header that straddles chunks.
+                self.buf = self.buf[-(m - 1):] if m > 1 else self.buf[:0]
+                return results
+            if status == "pending":
+                self.buf = self.buf[best:]
+                return results
+            start = best + m
+            try:
+                payload, end = decode_after_sync(self.buf, start,
+                                                 self.sample_rate, self.baud)
+            except IncompleteFrame as err:
+                self.buf = self.buf[best:]      # wait for the rest
+                if err.end is not None:
+                    self.need = err.end - best
+                return results
+            except FrameError as err:
+                results.append((None, err))
+                # Skip the bad frame if its length was readable. Otherwise
+                # resume right after its header: starting any earlier would
+                # let the alternating preamble match again, shifted 2 bits.
+                self.buf = self.buf[err.end if err.end is not None else start:]
+                continue
+            results.append((payload, None))
+            self.buf = self.buf[end:]
+
+    def flush(self):
+        """End of audio: report a frame that was cut off, if any."""
+        results = []
+        m = len(self.template)
+        corr = correlate_sync(self.buf, self.template)
+        status, best = _locate_sync(corr, m, self.threshold)
+        if status != "none":
+            if status == "pending":
+                best = best + int(corr[best:].argmax())
+            try:
+                decode_after_sync(self.buf, best + m, self.sample_rate,
+                                  self.baud)
+            except FrameError as err:
+                results.append((None, err))
+        self.buf = self.buf[:0]
+        self.need = 0
+        return results
+
+
+def receive_frames(samples, sample_rate=modem.SAMPLE_RATE, baud=modem.BAUD):
+    """Find and decode every frame in a complete recording.
+
+    Returns a list of (payload, None) for good frames and (None, FrameError)
+    for frames whose sync was found but whose contents were bad or cut off.
+    """
+    decoder = StreamDecoder(sample_rate, baud)
+    return decoder.feed(samples) + decoder.flush()

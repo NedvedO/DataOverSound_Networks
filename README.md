@@ -18,17 +18,45 @@ pip install -r requirements.txt
 
 ## Usage
 
-Encode a message to a WAV file:
+Send a message through the speaker:
+
+```
+python send.py "hello world"
+```
+
+Listen on the microphone and print every message heard (Ctrl+C to stop;
+`--level` shows a live mic level meter):
+
+```
+python receive.py --level
+```
+
+Test one laptop's speaker -> microphone path (plays and records at once):
+
+```
+python loopback.py "hello over the air" --save heard.wav
+```
+
+Pick devices by index or name with `--device` (send/receive) or
+`--input` / `--output` (loopback). List them with `python -m sounddevice`.
+
+Without audio hardware, use WAV files instead:
 
 ```
 python send.py "hello world" --wav hello.wav
-```
-
-Decode it back to text:
-
-```
 python receive.py --wav hello.wav
 ```
+
+### If the microphone hears nothing
+
+* Check the input level with `python receive.py --level` while talking.
+* Windows: Settings > Privacy & security > Microphone must allow desktop apps.
+* Turn off microphone "audio enhancements" / noise suppression for the
+  device (Sound settings > the mic > Properties). Noise suppression treats
+  steady tones as noise and removes them.
+* Turn the speaker volume up, and keep the speaker and mic close together.
+
+## How it works
 
 The receiver splits the audio into bit-long windows and uses the Goertzel
 algorithm to measure the power at 1200 Hz and 2200 Hz in each window.
